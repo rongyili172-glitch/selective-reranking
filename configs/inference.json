@@ -1,0 +1,44 @@
+{
+  "role": "user",
+  "chat_template_kwargs": {
+    "enable_thinking": false
+  },
+  "temperature": 0,
+  "top_k": 1,
+  "seed": 17,
+  "requests_in_parallel": 1,
+  "max_tokens": {
+    "Set": 24,
+    "List": 24,
+    "Reader": 32
+  },
+  "quantization": "Q8_0",
+  "llama_cpp": "b13304",
+  "commit": "2dbf557c41a1969a54e1118c9db61c1617ad84b1",
+  "models": [
+    {
+      "repo": "Qwen/Qwen3-4B-GGUF",
+      "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+      "file": "Qwen3-4B-Q8_0.gguf",
+      "sha256": "8c2f07f26af9747e41988551106f149b03eb9b5cb6df636027b6bf6278473300",
+      "link": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q8_0.gguf",
+      "context_tokens": 16384
+    },
+    {
+      "repo": "ggml-org/gemma-3-1b-it-GGUF",
+      "revision": "f9c28bcd85737ffc5aef028638d3341d49869c27",
+      "file": "gemma-3-1b-it-Q8_0.gguf",
+      "sha256": "b205840c5dcef55078e37d344677869a714ffd42a4ae448c48dcfb52e4bb10d5",
+      "link": "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/blob/f9c28bcd85737ffc5aef028638d3341d49869c27/gemma-3-1b-it-Q8_0.gguf",
+      "context_tokens": 8192
+    },
+    {
+      "repo": "Qwen/Qwen3-1.7B-GGUF",
+      "revision": "90862c4b9d2787eaed51d12237eafdfe7c5f6077",
+      "file": "Qwen3-1.7B-Q8_0.gguf",
+      "sha256": "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a",
+      "link": "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/blob/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf",
+      "context_tokens": 8192
+    }
+  ]
+}

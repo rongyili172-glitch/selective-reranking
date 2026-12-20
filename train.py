@@ -1,60 +1,79 @@
-"""Fit a regularized conditional logit over unordered evidence pairs, never on official evaluation data."""
+"""Fit the 22-feature conditional logit ranker on HotpotQA."""
+
+import argparse
+import json
 from pathlib import Path
-import time,json,hashlib,sys,os
+
 import numpy as np
 from scipy.optimize import minimize
 from threadpoolctl import threadpool_limits
-from proposed_method.features import Pool,features,matrix,NAMES,GROUPS
-ROOT=Path(__file__).resolve().parents[1]
-def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-def extract(split):
- f=ROOT/f'04_Data/{split}.jsonl'
- files=[f,Path(__file__),Path(__file__).parent/'proposed_method/features.py',Path(__file__).parent/'baselines/retrieval.py']
- key=hashlib.sha256(''.join([digest(p) for p in files]).encode()).hexdigest()
- cache=ROOT/f'05_Experiments/pilot/{split}_{key[:12]}.npz'
- if cache.exists():
-  d=np.load(cache);return d['x'],d['group'],d['pos']
- mats=[];lengths=[];g=[];start=time.perf_counter()
- with f.open(encoding='utf8') as src:
-  for ix,line in enumerate(src):
-   q=json.loads(line)
-   pool=Pool(q['question'],q['docs'])
-   pairs,single,joint=features(pool)
-   mats.append(matrix(pairs,single,joint))
-   lengths.append(len(pairs))
-   g.append(pairs.index(tuple(sorted(q['support']))))
-   if (ix+1)%2000==0:print('extracted',ix+1,round(time.perf_counter()-start,2),flush=True)
- x=np.vstack(mats);group=np.cumsum([0]+lengths[:-1]);pos=group+np.array(g)
- np.savez(cache,x=x,group=group,pos=pos)
- print(split,x.shape,'extraction s',time.perf_counter()-start)
- return x,group,pos
-def fit(x,group,pos,reg):
- # Exact softmax. A query with only one pair has zero information.
- sizes=np.diff(np.r_[group,len(x)]);qix=np.repeat(np.arange(len(group)),sizes)
- observed=x[pos].sum(axis=0)
- def obj(b):
-  s=x@b; peaks=np.maximum.reduceat(s,group)
-  un=np.exp(s-peaks[qix]);den=np.add.reduceat(un,group)
-  loss=np.sum(peaks+np.log(den)-s[pos])+.5*reg*(b@b)
-  grad=(un/den[qix])@x-observed+reg*b
-  return loss,grad
- r=minimize(obj,np.zeros(x.shape[1]),method='L-BFGS-B',jac=True,options=dict(maxiter=350,ftol=1e-12,gtol=1e-6))
- if not r.success:raise ValueError(r.message)
- return r
+
+from features import FEATURE_NAMES, Pool, pair_features
+from hotpot import training_examples
+
+
+def design_matrix(rows):
+    matrices, lengths, labels = [], [], []
+    for row in rows:
+        pairs, x = pair_features(Pool(row["question"], row["docs"]))
+        matrices.append(x)
+        lengths.append(len(pairs))
+        labels.append(pairs.index(tuple(sorted(row["support"]))))
+    x = np.vstack(matrices)
+    if x.shape != (678_486, 22):
+        raise ValueError(f"Expected 678,486 pairs and 22 features, got {x.shape}")
+    starts = np.cumsum([0] + lengths[:-1])
+    return x, starts, starts + labels
+
+
+def fit(x, starts, gold, l2=1.0):
+    """Minimize summed negative log likelihood with one softmax per question."""
+    sizes = np.diff(np.r_[starts, len(x)])
+    group = np.repeat(np.arange(len(starts)), sizes)
+    observed = x[gold].sum(axis=0)
+
+    def objective(weights):
+        scores = x @ weights
+        peaks = np.maximum.reduceat(scores, starts)
+        unnormalized = np.exp(scores - peaks[group])
+        totals = np.add.reduceat(unnormalized, starts)
+        loss = np.sum(peaks + np.log(totals) - scores[gold])
+        gradient = (unnormalized / totals[group]) @ x - observed
+        return loss + 0.5 * l2 * (weights @ weights), gradient + l2 * weights
+
+    result = minimize(
+        objective,
+        np.zeros(x.shape[1]),
+        method="L-BFGS-B",
+        jac=True,
+        options={"maxiter": 350, "ftol": 1e-12, "gtol": 1e-6},
+    )
+    if not result.success or not np.isfinite(result.x).all():
+        raise RuntimeError(result.message)
+    return result.x
+
+
 def main():
- out=ROOT/'03_Code/configs'
- x,g,y=extract('fit');v,vg,vy=extract('pilot')
- regs=[1.] if len(sys.argv)==1 else [float(r) for r in sys.argv[1:]]
- for reg in regs:
-  models={}
-  for name,ix in GROUPS.items():
-   start=time.perf_counter()
-   result=fit(np.ascontiguousarray(x[:,ix]),g,y,reg)
-   b=np.zeros(len(NAMES));b[ix]=result.x
-   s=v@b
-   print(reg,name,'pilot correct',sum(s[vy]==np.maximum.reduceat(s,vg)),len(vg),'time',round(time.perf_counter()-start,3),'iter',result.nit,flush=True)
-   models[name]=dict(weights=b.tolist(),train_nll_penalized=float(result.fun),iterations=int(result.nit))
-  obj=dict(training='fit',training_sha256=digest(ROOT/'04_Data/fit.jsonl'),n=len(g),lambda_l2=reg,features=NAMES,models=models)
-  (out/f'logit_l2_{reg:g}.json').write_text(json.dumps(obj,indent=2),'utf8')
-if __name__=='__main__':
- with threadpool_limits(limits=1):main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("shards", type=Path, nargs=2, metavar="TRAIN_PARQUET")
+    parser.add_argument("--output", type=Path, default=Path("fitted.json"))
+    args = parser.parse_args()
+    if args.output.exists():
+        parser.error(f"Refusing to overwrite {args.output}")
+
+    rows = training_examples(args.shards)
+    with threadpool_limits(limits=1):
+        weights = fit(*design_matrix(rows))
+    model = {
+        "features": FEATURE_NAMES,
+        "weights": weights.tolist(),
+        "n": len(rows),
+        "lambda_l2": 1.0,
+    }
+    with args.output.open("x", encoding="utf-8") as out:
+        json.dump(model, out, indent=2)
+        out.write("\n")
+
+
+if __name__ == "__main__":
+    main()
